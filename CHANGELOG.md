@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.5] - 2026-12-08
+
+### Bug Fixes
+
+- *(deps)* Update url to 2.5.9 for RUSTSEC-2026-0592 by @harshbhx in [#15](https://github.com/TabularisDB/tabularis-clickhouse-plugin/pull/15)
+- *(deps)* Ship patched Rust dependencies by @debba
 ## [0.2.4] - 2026-11-09
 
 ### Bug Fixes
