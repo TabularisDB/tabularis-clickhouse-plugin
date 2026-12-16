@@ -909,8 +909,18 @@ async fn get_view_definition(
 // ---------------------------------------------------------------------------
 
 fn query_keyword(query: &str) -> String {
-    query
-        .split_whitespace()
+    let mut rest = query.trim_start();
+    loop {
+        let after_comment = if let Some(after) = rest.strip_prefix("--") {
+            after.split_once('\n').map_or("", |(_, tail)| tail)
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            after.split_once("*/").map_or("", |(_, tail)| tail)
+        } else {
+            break;
+        };
+        rest = after_comment.trim_start();
+    }
+    rest.split_whitespace()
         .next()
         .unwrap_or_default()
         .to_ascii_uppercase()
@@ -940,8 +950,9 @@ fn paged_query(query: &str, limit: Option<u32>, page: u32) -> (String, Option<u3
             let fetch_limit = size.saturating_add(1);
             let offset = page.saturating_sub(1).saturating_mul(size);
             (
+                // The newlines stop a trailing `--` comment in the query from hiding the `)`.
                 format!(
-                    "SELECT * FROM ({}) LIMIT {} OFFSET {}",
+                    "SELECT * FROM (\n{}\n) LIMIT {} OFFSET {}",
                     query.trim_end_matches(';'),
                     fetch_limit,
                     offset
@@ -1343,15 +1354,22 @@ mod tests {
         assert_eq!(
             paged_query("SELECT n FROM t;", Some(25), 2),
             (
-                "SELECT * FROM (SELECT n FROM t) LIMIT 26 OFFSET 25".to_string(),
+                "SELECT * FROM (\nSELECT n FROM t\n) LIMIT 26 OFFSET 25".to_string(),
                 Some(26)
             )
         );
         assert_eq!(
             paged_query("WITH x AS (SELECT 1) SELECT * FROM x", Some(10), 1),
             (
-                "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) LIMIT 11 OFFSET 0"
+                "SELECT * FROM (\nWITH x AS (SELECT 1) SELECT * FROM x\n) LIMIT 11 OFFSET 0"
                     .to_string(),
+                Some(11)
+            )
+        );
+        assert_eq!(
+            paged_query("SELECT 1 -- note", Some(10), 1),
+            (
+                "SELECT * FROM (\nSELECT 1 -- note\n) LIMIT 11 OFFSET 0".to_string(),
                 Some(11)
             )
         );
@@ -1368,6 +1386,24 @@ mod tests {
             assert!(!returns_rows(sql));
         }
         assert!(!returns_rows("SELECTED"));
+    }
+
+    #[test]
+    fn leading_comments_are_skipped_when_detecting_the_statement() {
+        for sql in [
+            "-- note\nSELECT 1",
+            "/* note */ SELECT 1",
+            "  -- one\n/* two\n   lines */\n-- three\nWITH x AS (SELECT 1) SELECT * FROM x",
+        ] {
+            assert!(returns_rows(sql), "{sql:?} should return rows");
+        }
+        for sql in [
+            "-- only a note",
+            "/* only a note */",
+            "-- note\nCREATE TABLE t (n UInt8)",
+        ] {
+            assert!(!returns_rows(sql), "{sql:?} should not return rows");
+        }
     }
 
     #[test]
