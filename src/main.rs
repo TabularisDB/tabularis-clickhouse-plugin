@@ -908,7 +908,7 @@ async fn get_view_definition(
 // Query execution
 // ---------------------------------------------------------------------------
 
-fn query_keyword(query: &str) -> String {
+fn skip_leading_comments(query: &str) -> &str {
     let mut rest = query.trim_start();
     loop {
         let after_comment = if let Some(after) = rest.strip_prefix("--") {
@@ -920,7 +920,12 @@ fn query_keyword(query: &str) -> String {
         };
         rest = after_comment.trim_start();
     }
-    rest.split_whitespace()
+    rest
+}
+
+fn query_keyword(query: &str) -> String {
+    skip_leading_comments(query)
+        .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_ascii_uppercase()
@@ -937,8 +942,11 @@ fn returns_rows(query: &str) -> bool {
     )
 }
 
-fn has_format_clause(query: &str) -> bool {
-    query.to_uppercase().contains(" FORMAT ")
+fn split_format_clause(query: &str) -> Option<(&str, &str)> {
+    let body = skip_leading_comments(query);
+    // ASCII-only uppercasing keeps byte offsets valid for slicing `body`.
+    let pos = body.to_ascii_uppercase().rfind(" FORMAT ")?;
+    Some((&body[..pos], body[pos + 8..].trim()))
 }
 
 fn paged_query(query: &str, limit: Option<u32>, page: u32) -> (String, Option<u32>) {
@@ -986,14 +994,9 @@ async fn execute_query(
         }));
     }
 
-    if has_format_clause(q) {
+    if let Some((query_body, fmt)) = split_format_clause(q) {
         // User supplied their own FORMAT — strip it from the query and pass it
         // to fetch_bytes to avoid the double-FORMAT conflict.
-        let upper = q.to_uppercase();
-        let (query_body, fmt) = match upper.rfind(" FORMAT ") {
-            Some(pos) => (&q[..pos], q[pos + 8..].trim()),
-            None => (q, "TSV"),
-        };
         let mut cursor = client
             .query(query_body)
             .fetch_bytes(fmt)
@@ -1403,6 +1406,28 @@ mod tests {
             "-- note\nCREATE TABLE t (n UInt8)",
         ] {
             assert!(!returns_rows(sql), "{sql:?} should not return rows");
+        }
+    }
+
+    #[test]
+    fn format_clause_is_found_after_leading_comments() {
+        assert_eq!(
+            split_format_clause("SELECT 1 FORMAT CSV"),
+            Some(("SELECT 1", "CSV"))
+        );
+        assert_eq!(
+            split_format_clause("-- note\nSELECT 1 FORMAT CSV"),
+            Some(("SELECT 1", "CSV"))
+        );
+        for sql in [
+            "-- Note: use format XYZ\nSELECT number FROM numbers(6) ORDER BY number",
+            "/* format JSON */ SELECT 1",
+        ] {
+            assert_eq!(
+                split_format_clause(sql),
+                None,
+                "{sql:?} has no FORMAT clause"
+            );
         }
     }
 
