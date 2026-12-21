@@ -41,24 +41,32 @@ pub struct ServerSession {
     pub is_current: bool,
 }
 
-/// Strictly validate a ClickHouse `query_id`: 1–128 ASCII alphanumeric, `-`,
-/// `_`, `.`, or `:` characters.
+/// Strictly validate a ClickHouse `query_id` without normalizing or trimming:
+/// 1–128 ASCII alphanumeric, `-`, `_`, `.`, or `:` characters.
 pub(crate) fn parse_clickhouse_query_id(session_id: &str) -> Result<String, String> {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 128
-        || !trimmed
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
     {
         return Err(format!("Invalid ClickHouse query ID: '{session_id}'"));
     }
-    Ok(trimmed.to_string())
+    Ok(session_id.to_string())
 }
 
 /// Build `KILL QUERY WHERE query_id = '...' SYNC` from a validated `query_id`.
 pub(crate) fn build_kill_query_sql(validated_query_id: &str) -> String {
     format!("KILL QUERY WHERE query_id = '{validated_query_id}' SYNC")
+}
+
+/// Preserve the exact server string without trimming so distinct IDs such as
+/// `"a"` and `" a "` never collapse into the same RPC identifier.
+fn opt_exact_non_empty(value: Option<&JsonValue>) -> Option<String> {
+    match value? {
+        JsonValue::String(s) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
 }
 
 fn opt_non_empty(value: Option<&JsonValue>) -> Option<String> {
@@ -107,7 +115,7 @@ pub(crate) fn map_process_rows(columns: &[String], rows: &[Vec<JsonValue>]) -> V
 
     rows.iter()
         .filter_map(|row| {
-            let id = opt_non_empty(row.get(id_i))?;
+            let id = opt_exact_non_empty(row.get(id_i))?;
             let user = opt_non_empty(row.get(user_i)).unwrap_or_default();
             let host = opt_non_empty(row.get(host_i));
             let database = opt_non_empty(row.get(db_i));
@@ -156,9 +164,10 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000"
         );
         assert_eq!(
-            parse_clickhouse_query_id("  query_1.node:01  ").unwrap(),
+            parse_clickhouse_query_id("query_1.node:01").unwrap(),
             "query_1.node:01"
         );
+        assert_eq!(parse_clickhouse_query_id("a").unwrap(), "a");
     }
 
     #[test]
@@ -166,6 +175,10 @@ mod tests {
         for bad in [
             "",
             "   ",
+            " a ",
+            " a",
+            "a ",
+            "  query_1.node:01  ",
             "abc' OR 1=1;--",
             "query with spaces",
             "abc; DROP TABLE x",
@@ -176,6 +189,60 @@ mod tests {
                 "expected error for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn preserves_distinct_server_ids_and_rejects_padded_id_for_actions() {
+        let columns: Vec<String> = vec![
+            "query_id",
+            "user",
+            "host",
+            "current_database",
+            "state",
+            "duration_ms",
+            "query",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let rows = vec![
+            vec![
+                json!("a"),
+                json!("default"),
+                json!("127.0.0.1:50001"),
+                json!("default"),
+                json!("running"),
+                json!("1000"),
+                json!("SELECT 1"),
+            ],
+            vec![
+                json!(" a "),
+                json!("default"),
+                json!("127.0.0.1:50002"),
+                json!("default"),
+                json!("running"),
+                json!("2000"),
+                json!("SELECT 2"),
+            ],
+        ];
+
+        let sessions = map_process_rows(&columns, &rows);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].id, "a");
+        assert_eq!(sessions[1].id, " a ");
+
+        // Exact ID "a" is accepted for cancel/terminate parameter extraction,
+        // while " a " is rejected rather than normalized into "a".
+        assert_eq!(
+            extract_session_id_param(&json!({ "session_id": "a" })).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            extract_session_id_param(&json!({ "sessionId": "a" })).unwrap(),
+            "a"
+        );
+        assert!(extract_session_id_param(&json!({ "session_id": " a " })).is_err());
+        assert!(extract_session_id_param(&json!({ "sessionId": " a " })).is_err());
     }
 
     #[test]
