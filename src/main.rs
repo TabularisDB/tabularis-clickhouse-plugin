@@ -1,3 +1,5 @@
+mod sessions;
+
 use clickhouse::{Client, Compression};
 use serde_json::{json, Value as JsonValue};
 use std::collections::HashMap;
@@ -466,6 +468,21 @@ fn main() {
                     -32601,
                     "ClickHouse does not support foreign key constraints",
                 );
+            }
+            "list_server_sessions" => match rt.block_on(sessions::list_server_sessions(client)) {
+                Ok(v) => send_success(&mut stdout, id, v),
+                Err(e) => send_error(&mut stdout, id, -32000, &e),
+            },
+            "cancel_server_session" | "terminate_server_session" => {
+                match sessions::extract_session_id_param(params) {
+                    Ok(query_id) => {
+                        match rt.block_on(sessions::kill_server_session(client, &query_id)) {
+                            Ok(v) => send_success(&mut stdout, id, v),
+                            Err(e) => send_error(&mut stdout, id, -32000, &e),
+                        }
+                    }
+                    Err(e) => send_error(&mut stdout, id, -32602, &e),
+                }
             }
             _ => {
                 send_error(

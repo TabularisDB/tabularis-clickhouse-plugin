@@ -19,7 +19,8 @@
     "folder_based": false,
     "identifier_quote": "`",
     "alter_primary_key": false,
-    "supports_ssl": true
+    "supports_ssl": true,
+    "server_sessions": true
   },
   "data_types": [
     {
