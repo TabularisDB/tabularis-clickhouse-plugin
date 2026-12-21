@@ -925,8 +925,23 @@ async fn get_view_definition(
 // Query execution
 // ---------------------------------------------------------------------------
 
+fn skip_leading_comments(query: &str) -> &str {
+    let mut rest = query.trim_start();
+    loop {
+        let after_comment = if let Some(after) = rest.strip_prefix("--") {
+            after.split_once('\n').map_or("", |(_, tail)| tail)
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            after.split_once("*/").map_or("", |(_, tail)| tail)
+        } else {
+            break;
+        };
+        rest = after_comment.trim_start();
+    }
+    rest
+}
+
 fn query_keyword(query: &str) -> String {
-    query
+    skip_leading_comments(query)
         .split_whitespace()
         .next()
         .unwrap_or_default()
@@ -944,8 +959,11 @@ fn returns_rows(query: &str) -> bool {
     )
 }
 
-fn has_format_clause(query: &str) -> bool {
-    query.to_uppercase().contains(" FORMAT ")
+fn split_format_clause(query: &str) -> Option<(&str, &str)> {
+    let body = skip_leading_comments(query);
+    // ASCII-only uppercasing keeps byte offsets valid for slicing `body`.
+    let pos = body.to_ascii_uppercase().rfind(" FORMAT ")?;
+    Some((&body[..pos], body[pos + 8..].trim()))
 }
 
 fn paged_query(query: &str, limit: Option<u32>, page: u32) -> (String, Option<u32>) {
@@ -957,8 +975,9 @@ fn paged_query(query: &str, limit: Option<u32>, page: u32) -> (String, Option<u3
             let fetch_limit = size.saturating_add(1);
             let offset = page.saturating_sub(1).saturating_mul(size);
             (
+                // The newlines stop a trailing `--` comment in the query from hiding the `)`.
                 format!(
-                    "SELECT * FROM ({}) LIMIT {} OFFSET {}",
+                    "SELECT * FROM (\n{}\n) LIMIT {} OFFSET {}",
                     query.trim_end_matches(';'),
                     fetch_limit,
                     offset
@@ -992,14 +1011,9 @@ async fn execute_query(
         }));
     }
 
-    if has_format_clause(q) {
+    if let Some((query_body, fmt)) = split_format_clause(q) {
         // User supplied their own FORMAT — strip it from the query and pass it
         // to fetch_bytes to avoid the double-FORMAT conflict.
-        let upper = q.to_uppercase();
-        let (query_body, fmt) = match upper.rfind(" FORMAT ") {
-            Some(pos) => (&q[..pos], q[pos + 8..].trim()),
-            None => (q, "TSV"),
-        };
         let mut cursor = client
             .query(query_body)
             .fetch_bytes(fmt)
@@ -1360,15 +1374,22 @@ mod tests {
         assert_eq!(
             paged_query("SELECT n FROM t;", Some(25), 2),
             (
-                "SELECT * FROM (SELECT n FROM t) LIMIT 26 OFFSET 25".to_string(),
+                "SELECT * FROM (\nSELECT n FROM t\n) LIMIT 26 OFFSET 25".to_string(),
                 Some(26)
             )
         );
         assert_eq!(
             paged_query("WITH x AS (SELECT 1) SELECT * FROM x", Some(10), 1),
             (
-                "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) LIMIT 11 OFFSET 0"
+                "SELECT * FROM (\nWITH x AS (SELECT 1) SELECT * FROM x\n) LIMIT 11 OFFSET 0"
                     .to_string(),
+                Some(11)
+            )
+        );
+        assert_eq!(
+            paged_query("SELECT 1 -- note", Some(10), 1),
+            (
+                "SELECT * FROM (\nSELECT 1 -- note\n) LIMIT 11 OFFSET 0".to_string(),
                 Some(11)
             )
         );
@@ -1385,6 +1406,46 @@ mod tests {
             assert!(!returns_rows(sql));
         }
         assert!(!returns_rows("SELECTED"));
+    }
+
+    #[test]
+    fn leading_comments_are_skipped_when_detecting_the_statement() {
+        for sql in [
+            "-- note\nSELECT 1",
+            "/* note */ SELECT 1",
+            "  -- one\n/* two\n   lines */\n-- three\nWITH x AS (SELECT 1) SELECT * FROM x",
+        ] {
+            assert!(returns_rows(sql), "{sql:?} should return rows");
+        }
+        for sql in [
+            "-- only a note",
+            "/* only a note */",
+            "-- note\nCREATE TABLE t (n UInt8)",
+        ] {
+            assert!(!returns_rows(sql), "{sql:?} should not return rows");
+        }
+    }
+
+    #[test]
+    fn format_clause_is_found_after_leading_comments() {
+        assert_eq!(
+            split_format_clause("SELECT 1 FORMAT CSV"),
+            Some(("SELECT 1", "CSV"))
+        );
+        assert_eq!(
+            split_format_clause("-- note\nSELECT 1 FORMAT CSV"),
+            Some(("SELECT 1", "CSV"))
+        );
+        for sql in [
+            "-- Note: use format XYZ\nSELECT number FROM numbers(6) ORDER BY number",
+            "/* format JSON */ SELECT 1",
+        ] {
+            assert_eq!(
+                split_format_clause(sql),
+                None,
+                "{sql:?} has no FORMAT clause"
+            );
+        }
     }
 
     #[test]
