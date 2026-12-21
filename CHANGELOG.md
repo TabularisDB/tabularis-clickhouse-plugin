@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Bug Fixes
+
+- *(sessions)* Preserve exact query_id and reject padded IDs by @aaravmaloo
+- *(query)* Detect statement type after leading comments by @vadim82
+- *(query)* Skip leading comments when finding a FORMAT clause by @vadim82
+
+### Features
+
+- *(sessions)* Add ClickHouse server sessions RPCs by @aaravmaloo
 ## [0.2.5] - 2026-12-08
 
 ### Bug Fixes
