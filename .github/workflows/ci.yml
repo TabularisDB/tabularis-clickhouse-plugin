@@ -36,6 +36,34 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  live-db-integration:
+    name: Live ClickHouse integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      clickhouse:
+        # 26.9 or later: reads there need the compression workaround from #7.
+        image: clickhouse/clickhouse-server:26.11.27.9
+        ports:
+          - 8123:8123
+        env:
+          CLICKHOUSE_PASSWORD: password
+        options: >-
+          --health-cmd "clickhouse-client --host 127.0.0.1 --password password --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run live-database tests
+        env:
+          CLICKHOUSE_PASSWORD: password
+        run: cargo test --locked --test live_db -- --ignored --test-threads=1
+
   validate-manifest:
     name: Validate .tabularium manifest
     runs-on: ubuntu-latest
