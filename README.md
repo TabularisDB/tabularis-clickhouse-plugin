@@ -186,6 +186,15 @@ A simulated Tabularis integration test is included (spawns the plugin and sends 
 cargo run --bin test_plugin
 ```
 
+### Live Database Tests
+
+`tests/live_db.rs` runs the plugin against a real ClickHouse server. The tests are skipped by default; CI runs them against a ClickHouse container.
+
+```bash
+docker run --rm -d -p 8123:8123 -e CLICKHOUSE_PASSWORD=password clickhouse/clickhouse-server:26.11.27.9
+cargo test --test live_db -- --ignored --test-threads=1
+```
+
 ### Manual JSON-RPC test via shell
 
 ```bash
